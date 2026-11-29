@@ -1,10 +1,21 @@
 
 <?php
+// PARAMS - ADD PRODUCT PAGE
+
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
 require_once __DIR__ . '/../config/database.php';
+
+$errors = [];
+$success = '';
+$artisan = null;
+$categories = [];
+
+// --------------------------------------------------
+// 1. CHECK ARTISAN LOGIN SESSION
+// --------------------------------------------------
 
 if (
     empty($_SESSION['user_id']) ||
@@ -14,18 +25,22 @@ if (
     exit;
 }
 
-$errors = [];
-$success = '';
-$artisan = null;
-$categories = [];
+$userId = (int) $_SESSION['user_id'];
+
+// --------------------------------------------------
+// 2. CHECK ARTISAN APPROVAL AND OTP VERIFICATION
+// --------------------------------------------------
 
 try {
-    // Check artisan account approval and email verification.
+
     $check = $pdo->prepare("
-        SELECT ap.id, ap.business_name
+        SELECT
+            ap.id,
+            ap.user_id,
+            ap.business_name
         FROM artisan_profiles ap
         INNER JOIN users u ON u.id = ap.user_id
-        WHERE ap.user_id = :user_id
+        WHERE u.id = :user_id
           AND u.role = 'artisan'
           AND u.status = 'active'
           AND ap.approval_status = 'approved'
@@ -33,54 +48,72 @@ try {
               SELECT 1
               FROM otp_verifications ov
               WHERE ov.user_id = u.id
-                AND ov.purpose = 'artisan_email_verification'
+                AND ov.purpose IN (
+                    'artisan_mobile_verification',
+                    'artisan_email_verification'
+                )
                 AND ov.is_verified = 1
           )
         LIMIT 1
     ");
 
     $check->execute([
-        ':user_id' => $_SESSION['user_id']
+        ':user_id' => $userId
     ]);
 
-    $artisan = $check->fetch();
+    $artisan = $check->fetch(PDO::FETCH_ASSOC);
 
     if (!$artisan) {
         http_response_code(403);
+
         exit(
-            'Your artisan account must be email-verified and admin-approved before adding products.'
+            'Your artisan account must be verified and admin-approved before adding products.'
         );
     }
 
-    // Load product categories.
+    // Load categories.
+
     $categoryQuery = $pdo->query("
         SELECT id, category_name
         FROM categories
-        ORDER BY category_name
+        ORDER BY category_name ASC
     ");
 
-    $categories = $categoryQuery->fetchAll();
+    $categories = $categoryQuery->fetchAll(PDO::FETCH_ASSOC);
 
 } catch (PDOException $e) {
-    error_log('Add product loading error: ' . $e->getMessage());
+
+    error_log('Artisan product access error: ' . $e->getMessage());
+
     http_response_code(500);
+
     exit('Unable to load the product page. Please try again later.');
 }
 
-// Generate CSRF token.
+// --------------------------------------------------
+// 3. CSRF TOKEN
+// --------------------------------------------------
+
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-// Process product submission.
+// --------------------------------------------------
+// 4. PROCESS PRODUCT FORM
+// --------------------------------------------------
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // CSRF validation.
+
     if (
         empty($_POST['csrf_token']) ||
-        !hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'])
+        !hash_equals(
+            $_SESSION['csrf_token'],
+            $_POST['csrf_token']
+        )
     ) {
-        $errors[] = 'Invalid request. Please refresh the page and try again.';
+        $errors[] = 'Invalid request. Please refresh and try again.';
     }
 
     $productName = trim($_POST['product_name'] ?? '');
@@ -93,25 +126,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         FILTER_VALIDATE_INT
     );
 
-    // Validate product name.
-    if ($productName === '' || strlen($productName) > 200) {
-        $errors[] = 'Enter a product name of up to 200 characters.';
+    // --------------------------------------------------
+    // 5. VALIDATE PRODUCT NAME
+    // --------------------------------------------------
+
+    if (
+        $productName === '' ||
+        strlen($productName) > 200
+    ) {
+        $errors[] = 'Product name is required and must not exceed 200 characters.';
     }
 
-    // Validate price.
-    if (!is_numeric($priceInput) || (float)$priceInput <= 0) {
-        $errors[] = 'Enter a valid price greater than zero.';
-    }
+    // --------------------------------------------------
+    // 6. VALIDATE PRODUCT PRICE
+    // MAXIMUM PRICE = ₹1,00,000
+    // --------------------------------------------------
 
-    // Validate stock.
-    if ($stockInput === '' || !ctype_digit($stockInput)) {
-        $errors[] = 'Enter a valid stock quantity (zero or more).';
-    }
+    if (
+        $priceInput === '' ||
+        !preg_match('/^\d+(\.\d{1,2})?$/', $priceInput)
+    ) {
 
-    // Validate category.
-    if (!$categoryId) {
-        $errors[] = 'Please select a category.';
+        $errors[] = 'Enter a valid price with up to two decimal places.';
+
     } else {
+
+        $price = (float) $priceInput;
+
+        if ($price <= 0) {
+            $errors[] = 'Product price must be greater than zero.';
+        } elseif ($price > 100000) {
+            $errors[] = 'Maximum product price allowed is ₹1,00,000.';
+        }
+    }
+
+    // --------------------------------------------------
+    // 7. VALIDATE STOCK
+    // --------------------------------------------------
+
+    if (
+        $stockInput === '' ||
+        !ctype_digit($stockInput)
+    ) {
+
+        $errors[] = 'Enter a valid stock quantity.';
+
+    } elseif ((int) $stockInput > 50) {
+
+        $errors[] = 'Maximum stock quantity allowed is 50.';
+    }
+
+    // --------------------------------------------------
+    // 8. VALIDATE CATEGORY
+    // --------------------------------------------------
+
+    if (!$categoryId) {
+
+        $errors[] = 'Please select a product category.';
+
+    } else {
+
         $categoryCheck = $pdo->prepare("
             SELECT id
             FROM categories
@@ -124,25 +198,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ]);
 
         if (!$categoryCheck->fetch()) {
-            $errors[] = 'The selected category does not exist.';
+            $errors[] = 'Selected category does not exist.';
         }
     }
+
+    // --------------------------------------------------
+    // 9. VALIDATE PRODUCT IMAGE
+    // --------------------------------------------------
 
     $imagePath = null;
     $savedFile = null;
 
-    // Validate optional product image.
     if (
         isset($_FILES['product_image']) &&
         $_FILES['product_image']['error'] !== UPLOAD_ERR_NO_FILE
     ) {
+
         if ($_FILES['product_image']['error'] !== UPLOAD_ERR_OK) {
 
-            $errors[] = 'There was a problem uploading the image.';
+            $errors[] = 'Product image upload failed.';
 
-        } elseif ($_FILES['product_image']['size'] > 2 * 1024 * 1024) {
+        } elseif (
+            $_FILES['product_image']['size'] > 2 * 1024 * 1024
+        ) {
 
-            $errors[] = 'The image must be 2 MB or smaller.';
+            $errors[] = 'Product image must be 2 MB or smaller.';
 
         } else {
 
@@ -153,7 +233,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $allowedTypes = [
                 'image/jpeg' => 'jpg',
-                'image/png'  => 'png',
+                'image/png' => 'png',
                 'image/webp' => 'webp'
             ];
 
@@ -162,33 +242,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 getimagesize($tmpFile) === false
             ) {
 
-                $errors[] = 'Only valid JPG, PNG or WEBP images are allowed.';
+                $errors[] = 'Only valid JPG, PNG and WEBP images are allowed.';
 
             } else {
 
-                // Correct product image folder.
-                $uploadDirectory = __DIR__ . '/../assets/uploads/products/';
+                $uploadDirectory = __DIR__
+                    . '/../assets/uploads/products/';
 
-                // Create folder automatically if missing.
                 if (!is_dir($uploadDirectory)) {
+
                     if (!mkdir($uploadDirectory, 0755, true)) {
-                        $errors[] = 'Unable to create the product upload folder.';
+                        $errors[] = 'Unable to create product image folder.';
                     }
                 }
 
-                // Check folder permissions.
                 if (
                     is_dir($uploadDirectory) &&
                     !is_writable($uploadDirectory)
                 ) {
-                    $errors[] = 'The product upload folder is not writable.';
+
+                    $errors[] = 'Product image folder is not writable.';
                 }
 
-                // Prepare image only when folder is available.
                 if (
                     is_dir($uploadDirectory) &&
                     is_writable($uploadDirectory)
                 ) {
+
                     $fileName = bin2hex(random_bytes(16))
                         . '.' . $allowedTypes[$mime];
 
@@ -200,25 +280,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // Save product only when validation succeeds.
+    // --------------------------------------------------
+    // 10. INSERT PRODUCT INTO DATABASE
+    // --------------------------------------------------
+
     if (empty($errors)) {
 
         try {
 
-            // Move uploaded image.
+            // Upload image.
+
             if ($savedFile !== null) {
+
                 if (!move_uploaded_file(
                     $_FILES['product_image']['tmp_name'],
                     $savedFile
                 )) {
-                    throw new RuntimeException('Image upload failed.');
+
+                    throw new RuntimeException(
+                        'Unable to upload product image.'
+                    );
                 }
             }
 
-            // Insert product into database.
+            // Final server-side price protection.
+
+            if ($price <= 0 || $price > 100000) {
+                throw new RuntimeException('Invalid product price.');
+            }
+
+            // Insert product.
+            // artisan_id references artisan_profiles.id.
+
             $insert = $pdo->prepare("
-                INSERT INTO products
-                (
+                INSERT INTO products (
                     artisan_id,
                     category_id,
                     product_name,
@@ -228,8 +323,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     product_image,
                     product_status
                 )
-                VALUES
-                (
+                VALUES (
                     :artisan_id,
                     :category_id,
                     :product_name,
@@ -242,28 +336,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
 
             $insert->execute([
+
                 ':artisan_id' => $artisan['id'],
+
                 ':category_id' => $categoryId,
+
                 ':product_name' => $productName,
+
                 ':description' => $description,
+
                 ':price' => number_format(
-                    (float)$priceInput,
+                    $price,
                     2,
                     '.',
                     ''
                 ),
-                ':stock_quantity' => (int)$stockInput,
+
+                ':stock_quantity' => (int) $stockInput,
+
                 ':product_image' => $imagePath
+
             ]);
 
-            $success = 'Product added successfully! It is currently inactive.';
+            $success = 'Product added successfully! Your product is currently inactive.';
 
-            // Clear submitted form values.
+            // Clear form after success.
+
             $_POST = [];
+
+            // Generate a fresh CSRF token.
+
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 
         } catch (Throwable $e) {
 
-            // Remove uploaded image if database insertion fails.
+            // Delete uploaded image if insertion fails.
+
             if (
                 $savedFile !== null &&
                 file_exists($savedFile)
@@ -271,14 +379,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 unlink($savedFile);
             }
 
-            error_log('Product insertion error: ' . $e->getMessage());
+            error_log(
+                'PARAMS product insertion error: ' . $e->getMessage()
+            );
 
-            $errors[] = 'Unable to save the product. Please try again.';
+            $errors[] = 'Unable to save your product. Please try again.';
         }
     }
 }
 
+// --------------------------------------------------
+// 11. LOAD HEADER
+// --------------------------------------------------
+
 require_once __DIR__ . '/../includes/header.php';
+
 ?>
 
 <main class="section">
@@ -292,26 +407,26 @@ require_once __DIR__ . '/../includes/header.php';
         </p>
 
         <?php if ($success): ?>
-            <p style="color: green;">
-                <?php echo htmlspecialchars(
-                    $success,
-                    ENT_QUOTES,
-                    'UTF-8'
-                ); ?>
+
+            <p style="color: green; font-weight: bold;">
+                <?php echo htmlspecialchars($success, ENT_QUOTES, 'UTF-8'); ?>
             </p>
+
         <?php endif; ?>
 
         <?php foreach ($errors as $error): ?>
+
             <p style="color: red;">
-                <?php echo htmlspecialchars(
-                    $error,
-                    ENT_QUOTES,
-                    'UTF-8'
-                ); ?>
+                <?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?>
             </p>
+
         <?php endforeach; ?>
 
-        <form method="POST" enctype="multipart/form-data">
+        <form
+            method="POST"
+            enctype="multipart/form-data"
+            id="addProductForm"
+        >
 
             <input
                 type="hidden"
@@ -346,16 +461,18 @@ require_once __DIR__ . '/../includes/header.php';
                 <?php foreach ($categories as $category): ?>
 
                     <option
-                        value="<?php echo (int)$category['id']; ?>"
+                        value="<?php echo (int) $category['id']; ?>"
                         <?php echo (
                             ($_POST['category_id'] ?? '') == $category['id']
                         ) ? 'selected' : ''; ?>
                     >
+
                         <?php echo htmlspecialchars(
                             $category['category_name'],
                             ENT_QUOTES,
                             'UTF-8'
                         ); ?>
+
                     </option>
 
                 <?php endforeach; ?>
@@ -373,12 +490,14 @@ require_once __DIR__ . '/../includes/header.php';
                 'UTF-8'
             ); ?></textarea>
 
-            <label>Price (₹)</label>
+            <label>Product Price (₹)</label>
 
             <input
                 type="number"
                 name="price"
+                id="productPrice"
                 min="0.01"
+                max="100000"
                 step="0.01"
                 required
                 value="<?php echo htmlspecialchars(
@@ -388,12 +507,17 @@ require_once __DIR__ . '/../includes/header.php';
                 ); ?>"
             >
 
+            <small style="color: #666;">
+                Minimum: ₹0.01 | Maximum: ₹1,00,000
+            </small>
+
             <label>Available Stock</label>
 
             <input
                 type="number"
                 name="stock_quantity"
                 min="0"
+                max="50"
                 step="1"
                 required
                 value="<?php echo htmlspecialchars(
@@ -420,13 +544,66 @@ require_once __DIR__ . '/../includes/header.php';
         </form>
 
         <p style="margin-top: 20px;">
+
             <a href="dashboard.php">
                 Back to Artisan Dashboard
             </a>
+
         </p>
 
     </div>
 
 </main>
+
+<script>
+
+document.addEventListener('DOMContentLoaded', function () {
+
+    const priceInput = document.getElementById('productPrice');
+
+    const productForm = document.getElementById('addProductForm');
+
+    priceInput.addEventListener('input', function () {
+
+        const price = Number(this.value);
+
+        if (this.value !== '' && price > 100000) {
+
+            this.setCustomValidity(
+                'Maximum product price is ₹1,00,000.'
+            );
+
+        } else {
+
+            this.setCustomValidity('');
+        }
+
+    });
+
+    productForm.addEventListener('submit', function (event) {
+
+        const price = Number(priceInput.value);
+
+        if (
+            priceInput.value === '' ||
+            !Number.isFinite(price) ||
+            price <= 0 ||
+            price > 100000
+        ) {
+
+            event.preventDefault();
+
+            priceInput.setCustomValidity(
+                'Product price must be greater than zero and cannot exceed ₹1,00,000.'
+            );
+
+            priceInput.reportValidity();
+        }
+
+    });
+
+});
+
+</script>
 
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

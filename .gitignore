@@ -1,0 +1,26 @@
+
+# Private environment files
+.env
+.env.*
+!.env.example
+
+# Local database configuration
+/config/database.php
+
+# Uploaded artisan and product images
+/assets/uploads/*
+!/assets/uploads/.gitkeep
+
+# Dependencies
+/vendor/
+/node_modules/
+
+# Temporary files
+*.log
+*.tmp
+generate-hash.php
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini

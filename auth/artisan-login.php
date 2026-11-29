@@ -104,6 +104,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                         $errors[] = "Your registration mobile number has not been verified. Please contact the administrator.";
 
+                                        } elseif (
+                        $artisan['approval_status'] === 'rejected' &&
+                        $artisan['status'] === 'suspended'
+                    ) {
+
+                        // Allow rejected artisan to access ONLY the rejection notice
+                        session_regenerate_id(true);
+
+                        $_SESSION['user_id'] = $artisan['id'];
+                        $_SESSION['role'] = 'artisan';
+                        $_SESSION['full_name'] = $artisan['full_name'];
+                        $_SESSION['business_name'] = $artisan['business_name'];
+                        $_SESSION['artisan_rejection_access'] = true;
+
+                        header('Location: ../artisan/rejection-notice.php');
+                        exit;
+
                     } elseif ($artisan['status'] === 'suspended') {
 
                         $errors[] = "Your account has been suspended. Please contact the administrator.";
