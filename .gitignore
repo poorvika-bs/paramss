@@ -19,6 +19,7 @@
 *.log
 *.tmp
 generate-hash.php
+.runtime-sessions/
 
 # Operating system files
 .DS_Store

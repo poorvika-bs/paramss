@@ -1148,6 +1148,31 @@ td { color:var(--text-dark); }
     background:var(--deep-purple);
 }
 
+/* Clear, separate colours for artisan ACCEPT and REJECT actions */
+.application-card .approve-artisan-btn {
+    background:#218838;
+    color:#fff;
+}
+
+.application-card .approve-artisan-btn:hover {
+    background:#176b2c;
+}
+
+.application-card .approve-artisan-btn:disabled {
+    background:#9aa39c;
+    cursor:not-allowed;
+    opacity:.75;
+}
+
+.application-card .reject-artisan-btn {
+    background:#c62828;
+    color:#fff;
+}
+
+.application-card .reject-artisan-btn:hover {
+    background:#991b1b;
+}
+
 .reference-card {
     margin-top:20px;
     padding:18px;
@@ -1616,24 +1641,28 @@ td { color:var(--text-dark); }
                             </p>
                         <?php endif; ?>
 
-                        <?php if ((int)$artisan['email_verified'] === 1): ?>
+                        <!-- ACCEPT BUTTON: disabled until email verification is complete -->
+                        <form method="POST">
+                            <input type="hidden" name="csrf_token"
+                                   value="<?php echo h($_SESSION['csrf_token']); ?>">
+                            <input type="hidden" name="artisan_id"
+                                   value="<?php echo (int)$artisan['artisan_id']; ?>">
+                            <input type="hidden" name="action" value="approve">
 
-                            <form method="POST">
-                                <input type="hidden" name="csrf_token"
-                                       value="<?php echo h($_SESSION['csrf_token']); ?>">
-                                <input type="hidden" name="artisan_id"
-                                       value="<?php echo (int)$artisan['artisan_id']; ?>">
-                                <input type="hidden" name="action" value="approve">
+                            <button
+                                class="approve-artisan-btn"
+                                type="submit"
+                                <?php echo (int)$artisan['email_verified'] === 1 ? '' : 'disabled'; ?>
+                                title="<?php echo (int)$artisan['email_verified'] === 1
+                                    ? 'Approve this artisan'
+                                    : 'Email verification is required before approval'; ?>"
+                            >
+                                ACCEPT
+                            </button>
+                        </form>
 
-                                <button class="btn" type="submit">
-                                    Approve Artisan
-                                </button>
-                            </form>
-
-                        <?php else: ?>
-
+                        <?php if ((int)$artisan['email_verified'] !== 1): ?>
                             <p>Email verification is required before approval.</p>
-
                         <?php endif; ?>
 
                         <!-- REJECTION FORM WITH MANDATORY REASON -->
@@ -1655,7 +1684,7 @@ td { color:var(--text-dark); }
                                 name="rejection_reason"
                                 maxlength="2000"
                                 placeholder="Explain why this artisan application is being rejected..."
-                                required
+                                 required
                             ></textarea>
 
                             <button class="review-button reject-button" type="submit">
@@ -2365,3 +2394,4 @@ td { color:var(--text-dark); }
 </main>
 
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>
+
